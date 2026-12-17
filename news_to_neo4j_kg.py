@@ -64,8 +64,14 @@ def sanitize_rel_type(rel: str) -> str:
             type="string",
             description="Url of the csv to convert to a knowledge graph.",
         ),
+        "start_index": Param(
+            0,
+            type="integer",
+            minimum=0,
+            description="Index of the first CSV row to process.",
+        ),
         "max_articles": Param(
-            1,
+            15,
             type="integer",
             minimum=0,
             description="Max number of CSV rows to process (set to 0 to process all rows).",
@@ -91,6 +97,14 @@ def sanitize_rel_type(rel: str) -> str:
 def news_articles_to_neo4j_kg():
     @task
     def fetch_articles(**context) -> list[dict]:
+        """
+        Fetch articles from a CSV URL and return a list of article dicts.
+        Each article dict contains:
+        - id: int, index of the article
+        - title: str, title of the article
+        - text: str, content of the article
+        """
+        # Fetch CSV from URL and parse articles
         url = context["params"]["csv_url"]
         resp = requests.get(url, timeout=30)
         resp.raise_for_status()
@@ -111,7 +125,11 @@ def news_articles_to_neo4j_kg():
 
             articles.append({"id": idx, "title": title, "text": text})
 
+        # Apply start_index and max_articles filters
+        start_index = context["params"]["start_index"]
         max_articles = context["params"]["max_articles"]
+        if start_index and start_index > 0:
+            articles = articles[start_index:]
         if max_articles and max_articles > 0:
             articles = articles[:max_articles]
 
@@ -121,6 +139,10 @@ def news_articles_to_neo4j_kg():
     # Limit concurrency to 1 so local Ollama is not overwhelmed by parallel requests
     @task(max_active_tis_per_dag=1)
     def extract_triples(article: dict, **context) -> list[dict]:
+        """
+        Extract subject-relation-object triples from a single article using the Ollama model.
+        Returns a list of triples, each as a dict with keys: subject, relation, object
+        """
         model = context["params"]["model"]
         model_timeout = context["params"]["model_timeout"]
         model_thinking = context["params"]["model_thinking"]
@@ -179,6 +201,11 @@ def news_articles_to_neo4j_kg():
 
     @task
     def store_in_neo4j(mapped_triples: list[list[dict]]) -> int:
+        """
+        Store the extracted triples in Neo4j.
+        Each triple is a dict with keys: subject, relation, object, source_title.
+        Returns the number of triples stored.
+        """
         triples = [t for sublist in mapped_triples for t in sublist]
         if not triples:
             logging.info("No triples to store.")
